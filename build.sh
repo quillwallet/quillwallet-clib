@@ -1,0 +1,1 @@
+CGO_ENABLED=1 GOARCH=arm64 go build -ldflags="-s -w" -buildmode=c-archive -o libethsigner.a *.go

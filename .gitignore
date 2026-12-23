@@ -1,0 +1,8 @@
+# system
+.idea
+.DS_Store
+.env
+
+# output
+libethsigner.h
+libethsigner.a

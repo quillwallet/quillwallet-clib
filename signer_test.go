@@ -1,0 +1,30 @@
+package main
+
+import (
+	"fmt"
+	"github.com/ntop001/mee"
+	"os"
+	"testing"
+)
+
+func Test_GetBlockByNumber(t *testing.T) {
+	header, err := GetBlockByNumber(os.Getenv("WEB3RPC_URL"), "latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("number:", mee.HexToInt64(header.Number))
+	fmt.Println("timestamp:", mee.HexToInt64(header.Timestamp))
+	fmt.Println("hash:", header.Hash)
+	fmt.Println("base fee:", mee.HexToInt64(header.BaseFeePerGas))
+}
+
+func Test_GetFeeHistory(t *testing.T) {
+	history, err := GetFeeHistory(os.Getenv("WEB3RPC_URL"), 1, "", []float64{ 50, 90})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("get base fee:", mee.HexToInt64(history.BaseFeePerGas[0]))
+	fmt.Println("get block ratio:", history.GasUsedRatio[0])
+	fmt.Println("get rewards 50:", mee.HexToInt64(history.Reward[0][0]))
+	fmt.Println("get rewards 90:", mee.HexToInt64(history.Reward[0][1]))
+}
