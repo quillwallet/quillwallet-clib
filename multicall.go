@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/ntop001/mee"
 	"github.com/ntop001/mee/gears"
+	"math/big"
 	"strings"
 )
 
@@ -68,6 +69,52 @@ func FetchTokenInfoBatch(rpcURL string, tokenAddresses []string) ([]TokenInfo, e
 		}
 	}
 	return infos, nil
+}
+
+func FetchTokenBalanceBatch(rpcURL string, ownerAddress string, tokenAddresses []string) ([]string, error) {
+	if len(tokenAddresses) == 0 {
+		return []string{}, nil
+	}
+
+	// 编码钱包地址参数 (32 字节左补零，去掉 0x 前缀)
+	encodedOwner := mee.TmplEncode([]interface{}{ownerAddress}, "(address)")
+	erc20Call := fmt.Sprintf("0x70a08231%s", encodedOwner)
+
+	// 构建 multicall
+	calls := make([]gears.Call, len(tokenAddresses))
+	for i, token := range tokenAddresses {
+		calls[i] = gears.Call{
+			Target: token,
+			Data:   erc20Call,
+		}
+	}
+	// multi-call
+	mc := gears.NewMultiCallUrl("0xcA11bde05977b3631167028862bE2a173976CA11", rpcURL)
+	results, err := mc.TryAggregate(false, calls)
+	if err != nil {
+		return nil, fmt.Errorf("multicall aggregate failed: %w", err)
+	}
+
+	balances := make([]string, len(tokenAddresses))
+	for i, hexRes := range results {
+		balances[i] = parseHexUint256String(hexRes)
+	}
+	return balances, nil
+}
+
+// parseHexUint256String 将返回的 32 字节十六进制余额安全解析为十进制字符串（空或异常返回 "0"）
+func parseHexUint256String(hexStr string) string {
+	if strings.HasPrefix(hexStr, "0x") {
+		hexStr = hexStr[2:]
+	}
+	if hexStr == "" {
+		return "0"
+	}
+	val, ok := new(big.Int).SetString(hexStr, 16)
+	if !ok {
+		return "0"
+	}
+	return val.String()
 }
 
 func decodeStringWithMee(hexData string) string {
@@ -194,4 +241,34 @@ func FetchTokenInfoBatchCGO(rpcURL *C.char, tokenAddressesJSON *C.char) *C.char 
 		list, err = FetchTokenInfoBatchFallback(C.GoString(rpcURL), addrs)
 	}
 	return marshalBridgeResp(list, err)
+}
+
+type batchBalancesPayload struct {
+	Owner  string   `json:"owner"`
+	Tokens []string `json:"tokens"`
+}
+
+type batchBalancesResponse struct {
+	Balances []string `json:"balances,omitempty"`
+	Error    string   `json:"error,omitempty"`
+}
+
+//export FetchBalancesBatchCGO
+func FetchBalancesBatchCGO(rpcURL *C.char, payloadJSON *C.char) *C.char {
+	var payload batchBalancesPayload
+	if err := json.Unmarshal([]byte(C.GoString(payloadJSON)), &payload); err != nil {
+		return marshalBalancesResp(batchBalancesResponse{Error: "invalid payload json: " + err.Error()})
+	}
+
+	balances, err := FetchTokenBalanceBatch(C.GoString(rpcURL), payload.Owner, payload.Tokens)
+	if err != nil {
+		return marshalBalancesResp(batchBalancesResponse{Error: err.Error()})
+	}
+
+	return marshalBalancesResp(batchBalancesResponse{Balances: balances})
+}
+
+func marshalBalancesResp(resp batchBalancesResponse) *C.char {
+	b, _ := json.Marshal(resp)
+	return C.CString(string(b))
 }

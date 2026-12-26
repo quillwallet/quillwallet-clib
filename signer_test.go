@@ -28,3 +28,11 @@ func Test_GetFeeHistory(t *testing.T) {
 	fmt.Println("get rewards 50:", mee.HexToInt64(history.Reward[0][0]))
 	fmt.Println("get rewards 90:", mee.HexToInt64(history.Reward[0][1]))
 }
+
+func Test_GetBalance(t *testing.T) {
+	balance, err := GetBalance(os.Getenv("WEB3RPC_URL"), "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("get balance:", balance)
+}

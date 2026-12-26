@@ -79,6 +79,24 @@ func GetFeeHistory(rpcURL string, blockCount uint64, newestBlock string, rewardP
 	return &history, nil
 }
 
+// GetBalance 通过原生 JSON-RPC eth_getBalance 查询指定地址的原生主币余额（返回十进制 Wei 字符串）
+func GetBalance(rpcURL string, ownerAddress string) (string, error) {
+	rawResult, err := callRPC(rpcURL, "eth_getBalance", []any{
+		strings.TrimSpace(ownerAddress),
+		"latest",
+	})
+	if err != nil {
+		return "", err
+	}
+
+	var hexBalance string
+	if err := json.Unmarshal(rawResult, &hexBalance); err != nil {
+		return "", fmt.Errorf("unmarshal balance failed: %w", err)
+	}
+
+	return parseHexUint256String(hexBalance), nil
+}
+
 //export GetNonce
 func GetNonce(reqJSON *C.char) *C.char {
 	var req map[string]any
@@ -461,6 +479,22 @@ func WalletGetFeeHistory(rpcURL *C.char, paramsJSON *C.char) *C.char {
 		return C.CString(marshalErrorJSON(err))
 	}
 	return C.CString(string(data))
+}
+
+type ethBalanceResponse struct {
+	Balance string `json:"balance,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+//export GetETHBalance
+func GetETHBalance(rpcURL *C.char, ownerAddress *C.char) *C.char {
+	bal, err := GetBalance(C.GoString(rpcURL), C.GoString(ownerAddress))
+	if err != nil {
+		b, _ := json.Marshal(ethBalanceResponse{Error: err.Error()})
+		return C.CString(string(b))
+	}
+	b, _ := json.Marshal(ethBalanceResponse{Balance: bal})
+	return C.CString(string(b))
 }
 
 func marshalErrorJSON(err error) string {
