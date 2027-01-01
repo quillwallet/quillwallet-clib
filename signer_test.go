@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/hex"
 	"fmt"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ntop001/mee"
 	"os"
 	"testing"
@@ -35,4 +37,33 @@ func Test_GetBalance(t *testing.T) {
 		t.Fatal(err)
 	}
 	fmt.Println("get balance:", balance)
+}
+
+func Test_GetNonce(t *testing.T) {
+	nonce, err := GetNonce(os.Getenv("WEB3RPC_URL"), "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("get nonce:", nonce)
+}
+
+func Test_SignMessage(t *testing.T) {
+	key, _ := getRandomKey()
+	fmt.Println("get key:", key)
+
+	// sign
+	result, err := SignMessage(key, "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("sign result:", result)
+}
+
+func getRandomKey() (string, error) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		return "", err
+	}
+	data := crypto.FromECDSA(key)
+	return hex.EncodeToString(data), nil
 }

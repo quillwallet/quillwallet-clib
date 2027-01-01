@@ -18,12 +18,12 @@ const (
 
 // SimulateTxRequest 接收来自 Swift 的待签名交易参数
 type SimulateTxRequest struct {
-	RPCURL   string `json:"rpcUrl"`
 	From     string `json:"from"`
 	To       string `json:"to"`
 	ValueHex string `json:"valueHex"`
 	DataHex  string `json:"dataHex"`
 	GasHex   string `json:"gasHex,omitempty"`
+	Block    string `json:"block"` //optional
 }
 
 // AssetChangeItem 单项资产净变动结果
@@ -55,7 +55,7 @@ type simCallResult struct {
 	} `json:"error"`
 }
 
-func SimulateTransaction(req *SimulateTxRequest, block ...string) (*SimulateTxResult, error) {
+func SimulateV1(rpcUrl string, req *SimulateTxRequest) (*SimulateTxResult, error) {
 	req.From = strings.ToLower(strings.TrimSpace(req.From))
 	req.To = strings.ToLower(strings.TrimSpace(req.To))
 	if req.ValueHex == "" {
@@ -78,8 +78,8 @@ func SimulateTransaction(req *SimulateTxRequest, block ...string) (*SimulateTxRe
 
 	// set block
 	blockTag := "latest"
-	if len(block) > 0 {
-		blockTag = block[0]
+	if len(req.Block) > 0 {
+		blockTag = req.Block
 	}
 
 	// run simulate
@@ -91,7 +91,7 @@ func SimulateTransaction(req *SimulateTxRequest, block ...string) (*SimulateTxRe
 		},
 		blockTag,
 	}
-	rawResult, err := callRPC(req.RPCURL, "eth_simulateV1", params)
+	rawResult, err := callRPC(rpcUrl, "eth_simulateV1", params)
 	if err != nil {
 		// unsupported
 		if isMethodUnsupported(err) {
@@ -298,11 +298,11 @@ func padAddress32(addr string) string {
 
 /// Fallback if eth_simulateV1 is unavailable
 
-// SimulateTransactionFallback 当节点不支持 eth_simulateV1 时，降级使用全网通用的 eth_estimateGas 检测交易是否会 Revert
-func SimulateTransactionFallback(req *SimulateTxRequest, block ...string) (*SimulateTxResult, error) {
+// EstimateGas 当节点不支持 eth_simulateV1 时，降级使用全网通用的 eth_estimateGas 检测交易是否会 Revert
+func EstimateGas(rpcUrl string, req *SimulateTxRequest) (*SimulateTxResult, error) {
 	req.From = strings.ToLower(strings.TrimSpace(req.From))
 	req.To = strings.ToLower(strings.TrimSpace(req.To))
-	if req.RPCURL == "" || !strings.HasPrefix(req.From, "0x") || len(req.From) != 42 {
+	if rpcUrl == "" || !strings.HasPrefix(req.From, "0x") || len(req.From) != 42 {
 		return nil, fmt.Errorf("invalid simulation request parameters")
 	}
 	if req.ValueHex == "" {
@@ -323,12 +323,12 @@ func SimulateTransactionFallback(req *SimulateTxRequest, block ...string) (*Simu
 
 	// set block
 	blockTag := "latest"
-	if len(block) > 0 {
-		blockTag = block[0]
+	if len(req.Block) > 0 {
+		blockTag = req.Block
 	}
 
 	// 调用全网 100% 支持的 eth_estimateGas
-	rawGasHex, err := callRPC(req.RPCURL, "eth_estimateGas", []any{txObj, blockTag})
+	rawGasHex, err := callRPC(rpcUrl, "eth_estimateGas", []any{txObj, blockTag})
 	if err != nil {
 		// 1. 若属于合约执行回滚（execution reverted），明确拦截并返回 reverted 状态与原因
 		if isExecutionRevertError(err) {
@@ -377,48 +377,18 @@ func extractEstimateRevertMessage(err error) string {
 	return "合约执行回滚 (Execution Reverted)"
 }
 
-
-//export SimulateV1
-func SimulateV1(reqJSON *C.char) *C.char {
-	var req SimulateTxRequest
-	if err := json.Unmarshal([]byte(C.GoString(reqJSON)), &req); err != nil {
-		out, _ := json.Marshal(SimulateTxResult{Status: "failure"})
-		return C.CString(string(out))
-	}
-
-	res, err := SimulateTransaction(&req)
+func SimulateV1WithFallback(rpcUrl string, req *SimulateTxRequest) (*SimulateTxResult, error) {
+	res, err := SimulateV1(rpcUrl, req)
 	if err != nil {
 		fmt.Println("simulate result:", err)
 
 		// 2. 若节点不支持 eth_simulateV1 自动降级为 eth_estimateGas
 		if res != nil && res.Status == "unsupported" {
-			res, err = SimulateTransactionFallback(&req)
+			res, err = EstimateGas(rpcUrl, req)
 		}
 		if err != nil {
-			out, _ := json.Marshal(SimulateTxResult{Status: "failure", RevertReason: err.Error()})
-			return C.CString(string(out))
+			return &SimulateTxResult{Status: "failure", RevertReason: err.Error()}, nil
 		}
 	}
-
-	out, _ := json.Marshal(res)
-	return C.CString(string(out))
-}
-
-//export EstimateGas
-func EstimateGas(reqJSON *C.char) *C.char  {
-	var req SimulateTxRequest
-	if err := json.Unmarshal([]byte(C.GoString(reqJSON)), &req); err != nil {
-		out, _ := json.Marshal(SimulateTxResult{Status: "failure"})
-		return C.CString(string(out))
-	}
-
-	// 2. 若节点不支持 eth_simulateV1 或调用失败，自动降级为 eth_estimateGas
-	res, err := SimulateTransactionFallback(&req)
-	if err != nil {
-		out, _ := json.Marshal(SimulateTxResult{Status: "failure"})
-		return C.CString(string(out))
-	}
-
-	out, _ := json.Marshal(res)
-	return C.CString(string(out))
+	return res, nil
 }

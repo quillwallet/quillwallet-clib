@@ -2,7 +2,6 @@ package main
 
 import "C"
 import (
-	"encoding/json"
 	"fmt"
 	"github.com/ntop001/mee"
 	"github.com/ntop001/mee/gears"
@@ -201,74 +200,4 @@ func isExecutionRevertError(err error) bool {
 		strings.Contains(msg, "invalid opcode") ||
 		strings.Contains(msg, "out of gas") ||
 		strings.Contains(msg, "bad jump")
-}
-
-/// Export to C ///
-// 统一跨语言返回信封结构
-type cgoBridgeResponse struct {
-	Data  any    `json:"data,omitempty"`
-	Error string `json:"error,omitempty"`
-}
-
-func marshalBridgeResp(data any, err error) *C.char {
-	var resp cgoBridgeResponse
-	if err != nil {
-		resp.Error = err.Error()
-	} else {
-		resp.Data = data
-	}
-	b, _ := json.Marshal(resp)
-	return C.CString(string(b))
-}
-
-//export FetchTokenInfoCGO
-func FetchTokenInfoCGO(rpcURL *C.char, tokenAddress *C.char) *C.char {
-	info, err := FetchTokenInfo(C.GoString(rpcURL), C.GoString(tokenAddress))
-	if err != nil {
-		info, err = FetchTokenInfoFallback(C.GoString(rpcURL), C.GoString(tokenAddress))
-	}
-	return marshalBridgeResp(info, err)
-}
-
-//export FetchTokenInfoBatchCGO
-func FetchTokenInfoBatchCGO(rpcURL *C.char, tokenAddressesJSON *C.char) *C.char {
-	var addrs []string
-	if err := json.Unmarshal([]byte(C.GoString(tokenAddressesJSON)), &addrs); err != nil {
-		return marshalBridgeResp(nil, fmt.Errorf("invalid addresses JSON: %w", err))
-	}
-	list, err := FetchTokenInfoBatch(C.GoString(rpcURL), addrs)
-	if err != nil {
-		list, err = FetchTokenInfoBatchFallback(C.GoString(rpcURL), addrs)
-	}
-	return marshalBridgeResp(list, err)
-}
-
-type batchBalancesPayload struct {
-	Owner  string   `json:"owner"`
-	Tokens []string `json:"tokens"`
-}
-
-type batchBalancesResponse struct {
-	Balances []string `json:"balances,omitempty"`
-	Error    string   `json:"error,omitempty"`
-}
-
-//export FetchBalancesBatchCGO
-func FetchBalancesBatchCGO(rpcURL *C.char, payloadJSON *C.char) *C.char {
-	var payload batchBalancesPayload
-	if err := json.Unmarshal([]byte(C.GoString(payloadJSON)), &payload); err != nil {
-		return marshalBalancesResp(batchBalancesResponse{Error: "invalid payload json: " + err.Error()})
-	}
-
-	balances, err := FetchTokenBalanceBatch(C.GoString(rpcURL), payload.Owner, payload.Tokens)
-	if err != nil {
-		return marshalBalancesResp(batchBalancesResponse{Error: err.Error()})
-	}
-
-	return marshalBalancesResp(batchBalancesResponse{Balances: balances})
-}
-
-func marshalBalancesResp(resp batchBalancesResponse) *C.char {
-	b, _ := json.Marshal(resp)
-	return C.CString(string(b))
 }

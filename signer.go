@@ -17,9 +17,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
-	"strconv"
 	"strings"
-	"unsafe"
 )
 
 
@@ -97,93 +95,31 @@ func GetBalance(rpcURL string, ownerAddress string) (string, error) {
 	return parseHexUint256String(hexBalance), nil
 }
 
-//export GetNonce
-func GetNonce(reqJSON *C.char) *C.char {
-	var req map[string]any
-	if err := json.Unmarshal([]byte(C.GoString(reqJSON)), &req); err != nil {
-		return C.CString("ERROR: 无效的请求参数")
+func GetNonce(rpcUrl string, address string, tag string) (uint64, error) {
+	if tag == "" {
+		tag = "pending"
 	}
-	rpcURL, _ := req["rpcUrl"].(string)
-	address, _ := req["address"].(string)
-
-	result, err := callRPC(rpcURL, "eth_getTransactionCount", []any{address, "pending"})
+	result, err := callRPC(rpcUrl, "eth_getTransactionCount", []any{address, tag })
 	if err != nil {
-		return C.CString("ERROR: 获取 Nonce 失败 - " + err.Error())
+		return 0, fmt.Errorf("rpc get nonce: %v", err.Error())
 	}
 	nonceHex := unmarshalString(result)
-	return C.CString(strconv.FormatUint(parseHexUint64(nonceHex), 10))
+	return parseHexUint64(nonceHex), nil
 }
 
-//export EstimateGasAndFee
-func EstimateGasAndFee(reqJSON *C.char) *C.char {
-	var req map[string]any
-	if err := json.Unmarshal([]byte(C.GoString(reqJSON)), &req); err != nil {
-		return C.CString("ERROR: 无效的请求参数")
-	}
-
-	rpcURL, _ := req["rpcUrl"].(string)
-	from, _ := req["from"].(string)
-	to, _ := req["to"].(string)
-	valueHex, _ := req["valueHex"].(string)
-	dataHex, _ := req["dataHex"].(string)
-
-	if valueHex == "" {
-		valueHex = "0x0"
-	}
-	if dataHex == "" {
-		dataHex = "0x"
-	}
-
-	// A. 查询当前基础 GasPrice
-	result, err := callRPC(rpcURL, "eth_gasPrice", []any{})
+func SignMessage(key string, message string) (string, error) {
+	privKey, err := crypto.HexToECDSA(strings.TrimPrefix(key, "0x"))
 	if err != nil {
-		return C.CString("ERROR: 获取 GasPrice 失败 - " + err.Error())
-	}
-	gasPriceHex := unmarshalString(result)
-	baseGasPrice := parseHexBigInt(gasPriceHex)
-	// 上浮 20% 防止波动卡单
-	maxFee := new(big.Int).Div(new(big.Int).Mul(baseGasPrice, big.NewInt(12)), big.NewInt(10))
-	tipFee := big.NewInt(1500000000) // 默认 1.5 Gwei 优先费
-	if maxFee.Cmp(tipFee) < 0 {
-		maxFee = new(big.Int).Add(baseGasPrice, tipFee)
+		return "", fmt.Errorf("sign: %v", err)
 	}
 
-	// B. 估算 GasLimit
-	estObj := map[string]string{
-		"from":  from,
-		"to":    to,
-		"value": valueHex,
-		"data":  dataHex,
-	}
-	var gasLimit uint64 = 150000 // 默认兜底值
-	if result, err := callRPC(rpcURL, "eth_estimateGas", []any{estObj}); err == nil {
-		estHex := unmarshalString(result)
-		gasLimit = parseHexUint64(estHex) * 12 / 10
-	}
-
-	resBytes, _ := json.Marshal(map[string]any{
-		"gasLimit":          gasLimit,
-		"maxFeePerGasWei":   maxFee.String(),
-		"maxPriorityFeeWei": tipFee.String(),
-	})
-	return C.CString(string(resBytes))
-}
-
-//export PersonalSign
-func PersonalSign(privHex *C.char, messageHex *C.char) *C.char {
-	cleanPriv := strings.TrimPrefix(strings.TrimSpace(C.GoString(privHex)), "0x")
-	privKey, err := crypto.HexToECDSA(cleanPriv)
-	if err != nil {
-		return C.CString("ERROR: 无效的私钥格式")
-	}
-
-	rawMsgStr := strings.TrimSpace(C.GoString(messageHex))
+	rawMsgStr := strings.TrimSpace(message)
 	var msgBytes []byte
 	// 浏览器通常传 0x 开头的十六进制编码字符串，但也兼容直接传明文字符串
 	if strings.HasPrefix(rawMsgStr, "0x") {
 		msgBytes, err = hex.DecodeString(strings.TrimPrefix(rawMsgStr, "0x"))
 		if err != nil {
-			return C.CString("ERROR: 消息十六进制解码失败")
+			return "", fmt.Errorf("sign: %v", err)
 		}
 	} else {
 		msgBytes = []byte(rawMsgStr)
@@ -192,135 +128,128 @@ func PersonalSign(privHex *C.char, messageHex *C.char) *C.char {
 	// 1. 使用官方 accounts.TextHash 自动添加 "\x19Ethereum Signed Message:\n<len>" 前缀并计算 Keccak256
 	hash := accounts.TextHash(msgBytes)
 
-	// 2. 使用与 SignTxOffline 相同的底层 secp256k1 曲线进行签名
+	// 2. 进行签名
 	sig, err := crypto.Sign(hash, privKey)
 	if err != nil {
-		return C.CString("ERROR: 签名失败 - " + err.Error())
+		return "", fmt.Errorf("sign: %v" , err)
 	}
 
 	// 3. 以太坊传统签名规范要求最后一个字节 v 为 27 或 28（crypto.Sign 返回的是 0 或 1）
 	if sig[64] < 27 {
 		sig[64] += 27
 	}
-
-	return C.CString("0x" + hex.EncodeToString(sig))
+	return  "0x" + hex.EncodeToString(sig), nil
 }
 
-//export SignTxOffline
-func SignTxOffline(privHex *C.char, txJSON *C.char) *C.char {
-	clean := strings.TrimPrefix(strings.TrimSpace(C.GoString(privHex)), "0x")
-	privKey, err := crypto.HexToECDSA(clean)
+type Tx struct {
+	// omit from field
+	To string `json:"to"` // hex string
+	Value string `json:"value"` // hex string
+	Data string `json:"data"` // hex string
+
+	MaxFeePerGas string `json:"maxFeePerGas"` // hex string
+	MaxPriorityFeePerGas string `json:"maxPriorityFeePerGas"` // hex string
+
+	ChainId int64 `json:"chainId"`
+	Nonce uint64 `json:"nonce"`
+	GasLimit uint64 `json:"gasLimit"`
+}
+
+func SignTx(key string, tx *Tx) (string, error) {
+	privKey, err := crypto.HexToECDSA(strings.TrimPrefix(key, "0x"))
 	if err != nil {
-		return C.CString("ERROR: 无效的私钥格式")
+		return "", fmt.Errorf("signTx: %v", err)
 	}
 
-	var req map[string]any
-	if err := json.Unmarshal([]byte(C.GoString(txJSON)), &req); err != nil {
-		return C.CString("ERROR: 交易 JSON 解析失败")
-	}
-
-	chainID := int64(getFloat(req, "chainId"))
-	nonce := uint64(getFloat(req, "nonce"))
-	gasLimit := uint64(getFloat(req, "gasLimit"))
-	toStr, _ := req["to"].(string)
-	valueWeiStr, _ := req["valueWei"].(string)
-	maxFeeStr, _ := req["maxFeePerGasWei"].(string)
-	tipFeeStr, _ := req["maxPriorityFeeWei"].(string)
-	dataHex, _ := req["dataHex"].(string)
-
-	toAddr := common.HexToAddress(toStr)
-	value, _ := new(big.Int).SetString(valueWeiStr, 10)
+	// convert hex to big int
+	value, _  := new(big.Int).SetString(strings.TrimPrefix(tx.Value, "0x"), 16)
 	if value == nil {
 		value = big.NewInt(0)
 	}
-	maxFee, _ := new(big.Int).SetString(maxFeeStr, 10)
-	tipFee, _ := new(big.Int).SetString(tipFeeStr, 10)
-	dataBytes, _ := hex.DecodeString(strings.TrimPrefix(dataHex, "0x"))
+	maxFee, _ := new(big.Int).SetString(strings.TrimPrefix(tx.MaxFeePerGas, "0x"), 16)
+	if maxFee == nil {
+		return "", fmt.Errorf("signTx: invalid max fee %q", tx.MaxFeePerGas)
+	}
+	tipFee, _ := new(big.Int).SetString(strings.TrimPrefix(tx.MaxPriorityFeePerGas, "0x"), 16)
+	if tipFee == nil {
+		return "", fmt.Errorf("signTx: invalid tip %q", tx.MaxPriorityFeePerGas)
+	}
+	// convert to address, []byte
+	var toAddr *common.Address
+	if trimmed := strings.TrimPrefix(tx.To, "0x"); len(trimmed) != 0 {
+		if !common.IsHexAddress(trimmed) {
+			return "", fmt.Errorf("signTx: invalid to address %q", tx.To)
+		}
+		address := common.HexToAddress(trimmed)
+		toAddr = &address
+	}
+	dataBytes, err := hex.DecodeString(strings.TrimPrefix(tx.Data, "0x"))
+	if err != nil {
+		return "", fmt.Errorf("signTx: invalid data: %v", err)
+	}
 
-	tx := types.NewTx(&types.DynamicFeeTx{
-		ChainID:   big.NewInt(chainID),
-		Nonce:     nonce,
-		GasTipCap: tipFee,
-		GasFeeCap: maxFee,
-		Gas:       gasLimit,
-		To:        &toAddr,
+	typedTx := types.NewTx(&types.DynamicFeeTx{
+		To:        toAddr,
 		Value:     value,
 		Data:      dataBytes,
+
+		GasTipCap: tipFee,
+		GasFeeCap: maxFee,
+
+		ChainID:   big.NewInt(tx.ChainId),
+		Nonce:     tx.Nonce,
+		Gas:       tx.GasLimit,
 	})
 
-	signer := types.NewLondonSigner(big.NewInt(chainID))
-	signedTx, err := types.SignTx(tx, signer, privKey)
+	signer := types.NewLondonSigner(big.NewInt(tx.ChainId))
+	signedTx, err := types.SignTx(typedTx, signer, privKey)
 	if err != nil {
-		return C.CString("ERROR: 签名失败 - " + err.Error())
+		return "", fmt.Errorf("signTx: %v", err)
 	}
-
 	rawBytes, err := signedTx.MarshalBinary()
 	if err != nil {
-		return C.CString("ERROR: 序列化失败")
+		return "", fmt.Errorf("signTx: %v", err)
 	}
-	return C.CString("0x" + hex.EncodeToString(rawBytes))
+	return "0x" + hex.EncodeToString(rawBytes), nil
 }
 
-//export BroadcastRawTx
-func BroadcastRawTx(reqJSON *C.char) *C.char {
-	var req map[string]any
-	if err := json.Unmarshal([]byte(C.GoString(reqJSON)), &req); err != nil {
-		return C.CString("ERROR: 无效的请求参数")
-	}
-	rpcURL, _ := req["rpcUrl"].(string)
-	rawTxHex, _ := req["rawTxHex"].(string)
-
-	txHash, err := callRPC(rpcURL, "eth_sendRawTransaction", []any{rawTxHex})
+func SignTypedV4(keyHex string, jsonStr string) (string, error) {
+	privKey, err := crypto.HexToECDSA(strings.TrimPrefix(keyHex, "0x"))
 	if err != nil {
-		return C.CString("ERROR: 广播上链失败 - " + err.Error())
-	}
-	return C.CString(unmarshalString(txHash))
-}
-
-//export FreeCString
-func FreeCString(ptr *C.char) {
-	C.free(unsafe.Pointer(ptr))
-}
-
-//export SignTypedDataV4
-func SignTypedDataV4(privHex *C.char, typedDataJSON *C.char) *C.char {
-	cleanPriv := strings.TrimPrefix(strings.TrimSpace(C.GoString(privHex)), "0x")
-	privKey, err := crypto.HexToECDSA(cleanPriv)
-	if err != nil {
-		return C.CString("ERROR: 无效的私钥格式")
+		return "", fmt.Errorf("signType4: %v", err)
 	}
 
 	// 1. 使用 UseNumber() 解析原始 JSON，完整保留所有大整数（uint256）的精确字面量
-	decoder := json.NewDecoder(strings.NewReader(C.GoString(typedDataJSON)))
+	decoder := json.NewDecoder(strings.NewReader(jsonStr))
 	decoder.UseNumber()
 
 	var rawTree any
 	if err := decoder.Decode(&rawTree); err != nil {
-		return C.CString("ERROR: EIP-712 JSON 语法解析失败 - " + err.Error())
+		return "", fmt.Errorf("signType4: %v", err)
 	}
 
 	// 2. 递归将整个 JSON 树中的所有数字（json.Number）安全转为精确字符串
 	normalizedTree := normalizeJSONNumbers(rawTree)
 	normalizedBytes, err := json.Marshal(normalizedTree)
 	if err != nil {
-		return C.CString("ERROR: EIP-712 数据规范化失败")
+		return "", fmt.Errorf("signType4: %v", err)
 	}
 
 	// 3. 反序列化到官方 TypedData（此时所有数字均已安全变为精确字符串，绝不报错或丢精度）
 	var typedData apitypes.TypedData
 	if err := json.Unmarshal(normalizedBytes, &typedData); err != nil {
-		return C.CString("ERROR: EIP-712 结构映射失败 - " + err.Error())
+		return "", fmt.Errorf("signType4: %v", err)
 	}
 
 	// 4. 计算 Domain 与 Message 哈希
 	domainSeparator, err := typedData.HashStruct("EIP712Domain", typedData.Domain.Map())
 	if err != nil {
-		return C.CString("ERROR: Domain 哈希计算失败 - " + err.Error())
+		return "", fmt.Errorf("signType4: %v", err)
 	}
 
 	typedDataHash, err := typedData.HashStruct(typedData.PrimaryType, typedData.Message)
 	if err != nil {
-		return C.CString("ERROR: Message 哈希计算失败 - " + err.Error())
+		return "", fmt.Errorf("signType4: %v", err)
 	}
 
 	// 5. 计算 EIP-712 最终摘要并签名
@@ -329,13 +258,21 @@ func SignTypedDataV4(privHex *C.char, typedDataJSON *C.char) *C.char {
 
 	sig, err := crypto.Sign(digest, privKey)
 	if err != nil {
-		return C.CString("ERROR: 签名失败 - " + err.Error())
+		return "", fmt.Errorf("signType4: %v", err)
 	}
 
 	if sig[64] < 27 {
 		sig[64] += 27
 	}
-	return C.CString("0x" + hex.EncodeToString(sig))
+	return "0x" + hex.EncodeToString(sig), nil
+}
+
+func SendRawTx(rpcUrl string, rawTxHex string) (string, error) {
+	txHash, err := callRPC(rpcUrl, "eth_sendRawTransaction", []any{rawTxHex})
+	if err != nil {
+		return "", fmt.Errorf("send: %v", err)
+	}
+	return unmarshalString(txHash), nil
 }
 
 // Go: EVM规范只认字符串大数
@@ -431,73 +368,3 @@ func unmarshalString(data []byte) string {
 
 func main() {}
 
-
-/// Export to C
-
-//export WalletGetBlockByNumber
-func WalletGetBlockByNumber(rpcURL *C.char, block *C.char) *C.char {
-	goRPC := C.GoString(rpcURL)
-	goBlock := C.GoString(block)
-
-	header, err := GetBlockByNumber(goRPC, goBlock)
-	if err != nil {
-		return C.CString(marshalErrorJSON(err))
-	}
-
-	data, err := json.Marshal(header)
-	if err != nil {
-		return C.CString(marshalErrorJSON(err))
-	}
-	return C.CString(string(data))
-}
-
-type feeHistoryRequest struct {
-	BlockCount        uint64    `json:"blockCount"`
-	NewestBlock       string    `json:"newestBlock"`
-	RewardPercentiles []float64 `json:"rewardPercentiles"`
-}
-
-//export WalletGetFeeHistory
-func WalletGetFeeHistory(rpcURL *C.char, paramsJSON *C.char) *C.char {
-	goRPC := C.GoString(rpcURL)
-	goParamsStr := strings.TrimSpace(C.GoString(paramsJSON))
-
-	var req feeHistoryRequest
-	if goParamsStr != "" {
-		if err := json.Unmarshal([]byte(goParamsStr), &req); err != nil {
-			return C.CString(marshalErrorJSON(fmt.Errorf("invalid feeHistory params JSON: %w", err)))
-		}
-	}
-
-	history, err := GetFeeHistory(goRPC, req.BlockCount, req.NewestBlock, req.RewardPercentiles)
-	if err != nil {
-		return C.CString(marshalErrorJSON(err))
-	}
-
-	data, err := json.Marshal(history)
-	if err != nil {
-		return C.CString(marshalErrorJSON(err))
-	}
-	return C.CString(string(data))
-}
-
-type ethBalanceResponse struct {
-	Balance string `json:"balance,omitempty"`
-	Error   string `json:"error,omitempty"`
-}
-
-//export GetETHBalance
-func GetETHBalance(rpcURL *C.char, ownerAddress *C.char) *C.char {
-	bal, err := GetBalance(C.GoString(rpcURL), C.GoString(ownerAddress))
-	if err != nil {
-		b, _ := json.Marshal(ethBalanceResponse{Error: err.Error()})
-		return C.CString(string(b))
-	}
-	b, _ := json.Marshal(ethBalanceResponse{Balance: bal})
-	return C.CString(string(b))
-}
-
-func marshalErrorJSON(err error) string {
-	b, _ := json.Marshal(map[string]string{"error": err.Error()})
-	return string(b)
-}
